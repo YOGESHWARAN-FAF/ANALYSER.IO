@@ -1,0 +1,1995 @@
+"use client";
+
+import React, { useState, useEffect, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
+import { useTheme } from '../context/ThemeContext';
+import { useAuth } from '../context/AuthContext';
+import { marketService, firebaseService } from '../services/api';
+import type { PredictionResult, Competitor, AreaProfile } from '../utils/engine';
+import { predictLocation, TAMIL_NADU_AREAS } from '../utils/engine';
+
+const getRiskLabel = (oppScore: number) => {
+  if (oppScore >= 70) return 'Low Risk';
+  if (oppScore <= 42) return 'High Risk';
+  return 'Medium Risk';
+};
+import { 
+  MapContainer, 
+  TileLayer, 
+  Marker, 
+  Popup, 
+  Circle,
+  useMap,
+  useMapEvents
+} from 'react-leaflet';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { 
+  MapPin, 
+  Search, 
+  Activity, 
+  Users, 
+  TrendingUp, 
+  AlertTriangle, 
+  Bookmark, 
+  Check, 
+  BarChart3, 
+  Star,
+  DollarSign,
+  Printer,
+  X,
+  Layers,
+  ChevronLeft,
+  ChevronRight,
+  Info,
+  Lock,
+  Sliders,
+  Briefcase,
+  Clock,
+  Compass
+} from 'lucide-react';
+
+// Leaflet default icon fix
+import markerIcon from 'leaflet/dist/images/marker-icon.png';
+import markerShadow from 'leaflet/dist/images/marker-shadow.png';
+
+const DefaultIcon = L.icon({
+  iconUrl: markerIcon,
+  shadowUrl: markerShadow,
+  iconSize: [25, 41],
+  iconAnchor: [12, 41],
+  popupAnchor: [1, -34],
+});
+L.Marker.prototype.options.icon = DefaultIcon;
+
+// Helper component to center Leaflet Map on coords change and invalidate size when needed
+const MapController: React.FC<{ 
+  center: [number, number];
+  isLeftPanelOpen: boolean;
+  isRightPanelOpen: boolean;
+}> = ({ center, isLeftPanelOpen, isRightPanelOpen }) => {
+  const map = useMap();
+  
+  // Center map on coordinates change
+  useEffect(() => {
+    map.setView(center, map.getZoom());
+  }, [center, map]);
+
+  // Force Leaflet to recalculate container size when panel layout changes or on mount
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      map.invalidateSize();
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [map, isLeftPanelOpen, isRightPanelOpen]);
+
+  // Handle window resizing
+  useEffect(() => {
+    const handleResize = () => {
+      map.invalidateSize();
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [map]);
+
+  return null;
+};
+
+// Map click handler to update coords and run diagnostic
+const MapEventsHandler: React.FC<{ onMapClick: (lat: number, lon: number) => void }> = ({ onMapClick }) => {
+  useMapEvents({
+    click(e) {
+      onMapClick(e.latlng.lat, e.latlng.lng);
+    },
+  });
+  return null;
+};
+
+// Opportunity Score Radial Gauge
+const OpportunityRadialGauge: React.FC<{ score: number }> = ({ score }) => {
+  const radius = 40;
+  const strokeWidth = 8;
+  const circumference = 2 * Math.PI * radius;
+  const strokeDashoffset = circumference - (score / 100) * circumference;
+
+  let color = "stroke-rose-500";
+  let textClass = "text-rose-500";
+  let label = "High Risk";
+  if (score >= 70) {
+    color = "stroke-emerald-500";
+    textClass = "text-emerald-500";
+    label = "Excellent";
+  } else if (score >= 42) {
+    color = "stroke-amber-500";
+    textClass = "text-amber-500";
+    label = "Moderate";
+  }
+
+  return (
+    <div className="flex flex-col items-center justify-center p-4 bg-white rounded-2xl border border-slate-200 shadow-sm">
+      <div className="relative w-28 h-28 flex items-center justify-center">
+        <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
+          <circle
+            cx="50"
+            cy="50"
+            r={radius}
+            className="stroke-slate-100"
+            strokeWidth={strokeWidth}
+            fill="transparent"
+          />
+          <circle
+            cx="50"
+            cy="50"
+            r={radius}
+            className={`${color} transition-all duration-700 ease-out`}
+            strokeWidth={strokeWidth}
+            fill="transparent"
+            strokeDasharray={circumference}
+            strokeDashoffset={strokeDashoffset}
+            strokeLinecap="round"
+          />
+        </svg>
+        <div className="absolute flex flex-col items-center justify-center">
+          <span className="text-xl font-extrabold text-slate-800">{score}%</span>
+          <span className={`text-[9px] font-extrabold uppercase tracking-wider ${textClass} mt-0.5`}>{label}</span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// Major Tamil Nadu coordinates for quick searches
+const TAMIL_NADU_DISTRICTS = [
+  { name: "Chennai", lat: 13.0827, lng: 80.2707 },
+  { name: "Coimbatore", lat: 11.0168, lng: 76.9558 },
+  { name: "Madurai", lat: 9.9252, lng: 78.1198 },
+  { name: "Trichy", lat: 10.7905, lng: 78.7047 },
+  { name: "Salem", lat: 11.6643, lng: 78.1460 },
+  { name: "Tirunelveli", lat: 8.7139, lng: 77.7567 },
+  { name: "Vellore", lat: 12.9165, lng: 79.1325 },
+  { name: "Hosur", lat: 12.7409, lng: 77.8253 }
+];
+
+export const MarketSearch: React.FC = () => {
+  const { theme } = useTheme();
+  const { user } = useAuth();
+  const routerState = useLocation().state;
+  const isDark = theme === 'dark';
+
+  // Search parameters
+  const [category, setCategory] = useState('Coffee Shop');
+  const [locationName, setLocationName] = useState('Salem, Tamil Nadu, India');
+  const [latitude, setLatitude] = useState(11.6643);
+  const [longitude, setLongitude] = useState(78.1460);
+  const [radius, setRadius] = useState(3);
+  
+  // Custom Form controls
+  const [businessName, setBusinessName] = useState('My Expansion Venture');
+  const [businessSize, setBusinessSize] = useState(2500); // sqft
+  const [budget, setBudget] = useState(45); // in Lakhs
+  const [isMounted, setIsMounted] = useState(false);
+
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
+  const [targetCustomer, setTargetCustomer] = useState('Students');
+  const [operatingHours, setOperatingHours] = useState('09:00 - 22:00');
+  
+  // Panel state: inputs vs history
+  const [activePanel, setActivePanel] = useState<'inputs' | 'history'>('inputs');
+  const [savedSearches, setSavedSearches] = useState<any[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  
+  // Interactive layers state: default, population, traffic, satellite
+  const [mapLayer, setMapLayer] = useState<'default' | 'population' | 'traffic' | 'satellite'>('default');
+  
+  // Layout views state
+  const [isRightPanelOpen, setIsRightPanelOpen] = useState(window.innerWidth > 768);
+  const [isLeftPanelOpen, setIsLeftPanelOpen] = useState(window.innerWidth > 768);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [sidebarLocationQuery, setSidebarLocationQuery] = useState('');
+
+  // App UI states
+  const [loading, setLoading] = useState(false);
+  const [backendStatus, setBackendStatus] = useState<'connected' | 'offline' | 'checking'>('checking');
+  const [analysisData, setAnalysisData] = useState<PredictionResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saveSuccess, setSaveSuccess] = useState(false);
+
+  // Load history from localStorage
+  useEffect(() => {
+    const cached = localStorage.getItem("locpredict_history");
+    if (cached) {
+      try {
+        setSavedSearches(JSON.parse(cached));
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  }, []);
+
+  // Auto run scan if redirected with arguments
+  useEffect(() => {
+    if (routerState) {
+      if (routerState.category) setCategory(routerState.category);
+      if (routerState.location_name) setLocationName(routerState.location_name);
+      if (routerState.latitude) setLatitude(routerState.latitude);
+      if (routerState.longitude) setLongitude(routerState.longitude);
+      if (routerState.radius) setRadius(routerState.radius);
+      
+      if (routerState.autoRun) {
+        runMarketAnalysis(
+          routerState.category,
+          routerState.location_name,
+          routerState.latitude,
+          routerState.longitude,
+          routerState.radius
+        );
+      }
+    } else {
+      // First analysis on Salem load skipped to prevent auto-search on mount.
+      // Wait for user trigger.
+    }
+  }, [routerState]);
+
+  const handleLocationPresetSelect = (presetName: string) => {
+    const matched = TAMIL_NADU_DISTRICTS.find(d => d.name.toLowerCase() === presetName.toLowerCase());
+    if (matched) {
+      setLocationName(`${matched.name}, TN`);
+      setLatitude(matched.lat);
+      setLongitude(matched.lng);
+      runMarketAnalysis(category, `${matched.name}, TN`, matched.lat, matched.lng, radius);
+    }
+  };
+
+  const handleMapClick = async (lat: number, lon: number) => {
+    const coordsStr = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+    setLatitude(lat);
+    setLongitude(lon);
+    setSidebarLocationQuery(coordsStr); // update the location input in configure panel
+    setLocationName(coordsStr);
+    
+    // Reverse geocoding utilizing OSM Nominatim
+    try {
+      const response = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`, {
+        headers: { "User-Agent": "MarketGapFinder/1.0" }
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (data && data.display_name) {
+          const addr = data.display_name;
+          const shortAddr = addr.length > 35 ? addr.substring(0, 35) + '...' : addr;
+          setLocationName(shortAddr);
+          runMarketAnalysis(category, shortAddr, lat, lon, radius);
+          return;
+        }
+      }
+    } catch (e) {
+      console.warn("OSM Reverse Geocoding failed, running with coords label.", e);
+    }
+    
+    runMarketAnalysis(category, coordsStr, lat, lon, radius);
+  };
+
+  // Maps backend data format to unified engine schema
+  const mapDataToResult = (apiData: any, lat: number, lon: number, cat: string, locName: string): PredictionResult => {
+    if (apiData.suitabilityScore !== undefined) {
+      return apiData;
+    }
+    return {
+      suitabilityScore: apiData.scores?.opportunity_score || 50,
+      demandScore: apiData.scores?.demand_score || 50,
+      competitionScore: apiData.scores?.competition_score || 50,
+      predictedRevenueLakhs: apiData.scores?.opportunity_score ? +(apiData.scores.opportunity_score * 0.18 + 2.5).toFixed(2) : 10.5,
+      riskScore: apiData.scores?.opportunity_score ? Math.round(100 - apiData.scores.opportunity_score * 0.9) : 30,
+      confidence: 88,
+      feasibilityLabel: apiData.scores?.opportunity_score >= 70 ? 'Excellent' : apiData.scores?.opportunity_score >= 50 ? 'Average' : 'Risky',
+      roiMonths: apiData.scores?.opportunity_score ? Math.max(12, Math.round(36 - apiData.scores.opportunity_score * 0.25)) : 18,
+      demographics: {
+        population: apiData.demographics?.population || 120000,
+        populationDensity: Math.round((apiData.demographics?.population || 120000) / 12.5),
+        households: apiData.demographics?.household_count || 32000,
+        literacyRate: 85.5,
+        maleFemaleRatio: "982/1000",
+        urbanPercent: Math.round((apiData.demographics?.urban_ratio || 0.8) * 100),
+        growthRate: 2.1,
+        employmentRate: apiData.demographics?.employment_rate || 94.5,
+        avgHouseholdSize: 3.5
+      },
+      competitors: apiData.competitors?.map((c: any) => ({
+        name: c.name,
+        category: c.category,
+        rating: c.rating,
+        reviews: c.user_ratings_total,
+        distance: c.distance,
+        lat: c.latitude,
+        lng: c.longitude,
+        isOpenNow: true,
+        busyness: "Medium"
+      })) || [],
+      economics: {
+        medianIncome: apiData.demographics?.median_income || 32000,
+        commercialRentSqFt: 65,
+        propertyPriceSqFt: 7800,
+        spendingCapacity: 75
+      },
+      roadNetwork: {
+        widthMeters: 18,
+        nearestHighwayKm: 2.4,
+        busConnectivity: 85,
+        railwayAccessKm: 4.5,
+        parkingScore: 70,
+        walkability: 82,
+        footfallEstimate: 450,
+        trafficDensity: "High"
+      },
+      environmental: {
+        floodRisk: 25,
+        airQualityIndex: 85,
+        disasterRisk: 15,
+        averageRainfallMm: 1100
+      },
+      investmentBreakdown: {
+        rentAdvance: Math.round(businessSize * 65 * 6),
+        interiorDesign: Math.round(businessSize * 150),
+        licenses: 30000,
+        staffSalaries: 120000,
+        marketing: Math.round(budget * 100000 * 0.05),
+        workingCapital: Math.round(businessSize * 65 * 3),
+        totalInvestment: Math.round(businessSize * 65 * 9 + businessSize * 150 + 150000)
+      },
+      locationName: locName,
+      district: locName.split(',')[1]?.trim() || "Tamil Nadu",
+      taluk: locName.split(',')[0]?.trim() || "Local Area",
+      poiSummary: apiData.poi_summary || {},
+      aiAnalysis: apiData.ai_analysis ? {
+        ...apiData.ai_analysis,
+        swot_analysis: apiData.ai_analysis.swot_analysis || apiData.ai_analysis.swot,
+        top_5_business_recommendations: apiData.ai_analysis.top_5_business_recommendations || apiData.ai_analysis.recommendations
+      } : undefined,
+      categorized_pois: apiData.categorized_pois || {}
+    };
+  };
+
+  const runMarketAnalysis = async (
+    cat = category,
+    loc = locationName,
+    lat = latitude,
+    lon = longitude,
+    rad = radius
+  ) => {
+    setLoading(true);
+    setError(null);
+    setSaveSuccess(false);
+    setAnalysisData(null);
+
+    try {
+      // 1. Attempt FastAPI backend API check
+      const data = await marketService.analyze({
+        category: cat,
+        location_name: loc,
+        latitude: lat,
+        longitude: lon,
+        radius: Number(rad),
+        business_name: businessName,
+        target_customer: targetCustomer,
+        budget: Number(budget),
+        business_size: Number(businessSize),
+        operating_hours: operatingHours
+      });
+      
+      setBackendStatus("connected");
+      const mapped = mapDataToResult(data, lat, lon, cat, loc);
+      setAnalysisData(mapped);
+
+      // Auto-save analysis to Firebase RT DB (for AI Chatbot grounding)
+      if (user?.id) {
+        firebaseService.saveAnalysis(user.id, {
+          category: cat,
+          location_name: loc,
+          latitude: lat,
+          longitude: lon,
+          radius: Number(rad),
+          scores: data.scores,
+          demographics: data.demographics,
+          competitors: (data.competitors || []).slice(0, 10), // cap for storage
+          ai_analysis: data.ai_analysis || null,
+        });
+      }
+
+      // Save query item to localStorage history
+      saveToHistory(lat, lon, cat, loc, mapped.suitabilityScore, mapped.feasibilityLabel);
+    } catch (err: any) {
+      if (err.response?.status === 400) {
+        const errorMsg = err.response?.data?.detail || "Please enter a more specific location, such as a city, town, locality, or neighborhood.";
+        setError(errorMsg);
+        setBackendStatus("connected");
+        setLoading(false);
+        return;
+      }
+      console.warn("FastAPI backend is offline or failed. Falling back to local predictive simulation.");
+      setBackendStatus("offline");
+      
+      // 2. Client-side simulation fallback using engine.ts logic
+      const budgetINR = budget * 100000;
+      const simulatedResult = predictLocation(lat, lon, cat, budgetINR);
+      
+      setAnalysisData(simulatedResult);
+      saveToHistory(lat, lon, cat, loc, simulatedResult.suitabilityScore, simulatedResult.feasibilityLabel);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveToHistory = (lat: number, lon: number, cat: string, loc: string, score: number, feasibility: string) => {
+    const newItem = {
+      id: Date.now(),
+      lat: +lat.toFixed(6),
+      lng: +lon.toFixed(6),
+      businessName,
+      category: cat,
+      budget,
+      locationName: loc,
+      score,
+      feasibility,
+      timestamp: new Date().toLocaleDateString()
+    };
+    
+    setSavedSearches(prev => {
+      const updated = [newItem, ...prev.filter(item => !(item.lat === newItem.lat && item.lng === newItem.lng)).slice(0, 19)];
+      localStorage.setItem("locpredict_history", JSON.stringify(updated));
+      return updated;
+    });
+  };
+
+  const handleSearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!searchQuery) return;
+    const query = searchQuery.trim();
+    setLoading(true);
+
+    try {
+      const geoapifyKey = import.meta.env.VITE_GEOAPIFY_API_KEY || "b62bb571ff694a5ab8705ddaa88b21a2";
+      const response = await fetch(`https://api.geoapify.com/v1/geocode/search?text=${encodeURIComponent(query)}&apiKey=${geoapifyKey}`);
+      if (response.ok) {
+        const data = await response.json();
+        if (data && data.features && data.features.length > 0) {
+          const props = data.features[0].properties;
+          const lat = parseFloat(props.lat);
+          const lng = parseFloat(props.lon);
+          const displayName = props.formatted;
+          
+          const result_type = props.result_type;
+          const validTypes = ["city", "postcode", "suburb", "neighbourhood", "locality", "street", "amenity", "building"];
+          if (!result_type || !validTypes.includes(result_type)) {
+            setError("Please enter a more specific location, such as a city, town, locality, or neighborhood.");
+            setAnalysisData(null);
+            setLoading(false);
+            return;
+          }
+          
+          setLatitude(lat);
+          setLongitude(lng);
+          setLocationName(displayName);
+          runMarketAnalysis(category, displayName, lat, lng, radius);
+          setSearchQuery('');
+          setLoading(false);
+          return;
+        }
+      }
+    } catch (err) {
+      console.error("Geoapify Geocoding search failed:", err);
+    }
+
+    // Fallback: search inside Preset Districts
+    const foundDistrict = TAMIL_NADU_DISTRICTS.find(
+      d => d.name.toLowerCase().includes(query.toLowerCase())
+    );
+    if (foundDistrict) {
+      handleLocationPresetSelect(foundDistrict.name);
+      setSearchQuery('');
+    } else {
+      alert(`Location "${query}" was not found. Try searching for "elampillai", "Salem", "Chennai", etc.`);
+    }
+    setLoading(false);
+  };
+
+  const handleSidebarLocationSearch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!sidebarLocationQuery) return;
+    const query = sidebarLocationQuery.trim();
+    setLoading(true);
+
+    try {
+      const geoapifyKey = import.meta.env.VITE_GEOAPIFY_API_KEY || "b62bb571ff694a5ab8705ddaa88b21a2";
+      const response = await fetch(`https://api.geoapify.com/v1/geocode/search?text=${encodeURIComponent(query)}&apiKey=${geoapifyKey}`);
+      if (response.ok) {
+        const data = await response.json();
+        if (data && data.features && data.features.length > 0) {
+          const props = data.features[0].properties;
+          const lat = parseFloat(props.lat);
+          const lng = parseFloat(props.lon);
+          const displayName = props.formatted;
+          
+          const result_type = props.result_type;
+          const validTypes = ["city", "postcode", "suburb", "neighbourhood", "locality", "street", "amenity", "building"];
+          if (!result_type || !validTypes.includes(result_type)) {
+            setError("Please enter a more specific location, such as a city, town, locality, or neighborhood.");
+            setAnalysisData(null);
+            setLoading(false);
+            return;
+          }
+          
+          setLatitude(lat);
+          setLongitude(lng);
+          setLocationName(displayName);
+          runMarketAnalysis(category, displayName, lat, lng, radius);
+          setSidebarLocationQuery('');
+          setLoading(false);
+          return;
+        }
+      }
+    } catch (err) {
+      console.error("Geoapify Geocoding sidebar search failed:", err);
+    }
+
+    // Fallback: search inside Preset Districts
+    const foundDistrict = TAMIL_NADU_DISTRICTS.find(
+      d => d.name.toLowerCase().includes(query.toLowerCase())
+    );
+    if (foundDistrict) {
+      handleLocationPresetSelect(foundDistrict.name);
+      setSidebarLocationQuery('');
+    } else {
+      alert(`Location "${query}" was not found. Try searching for "elampillai", "Salem", "Chennai", etc.`);
+    }
+    setLoading(false);
+  };
+
+  const handleSaveReport = async () => {
+    if (!analysisData) return;
+    try {
+      await marketService.saveReport({
+        category: category,
+        location_name: locationName,
+        latitude: latitude,
+        longitude: longitude,
+        radius: radius,
+        metrics: analysisData,
+        ai_summary: `This is a premium feasibility report for ${category} at ${locationName} showing suitability score of ${analysisData.suitabilityScore}% and payback timeline of ${analysisData.roiMonths} months.`
+      });
+      setSaveSuccess(true);
+    } catch (err) {
+      console.error("Failed to save report:", err);
+    }
+  };
+
+  // Custom visual components for charts (Pure SVGs for colorgrading styling alignment)
+  
+  // SVG Radar Chart (AI Suitability Indices)
+  const renderRadarChart = () => {
+    if (!analysisData) return null;
+    
+    const v0 = analysisData.demandScore;
+    const v1 = analysisData.economics.spendingCapacity;
+    const v2 = analysisData.roadNetwork.walkability;
+    const v3 = 100 - analysisData.riskScore;
+    const v4 = 100 - analysisData.competitionScore;
+
+    const cx = 130;
+    const cy = 90;
+    const r = 70;
+    const angles = [
+      -Math.PI / 2, 
+      -Math.PI / 2 + (2 * Math.PI) / 5, 
+      -Math.PI / 2 + (4 * Math.PI) / 5, 
+      -Math.PI / 2 + (6 * Math.PI) / 5, 
+      -Math.PI / 2 + (8 * Math.PI) / 5
+    ];
+
+    const getWebPoints = (scale: number) => {
+      return angles.map(a => {
+        const x = cx + r * scale * Math.cos(a);
+        const y = cy + r * scale * Math.sin(a);
+        return `${x},${y}`;
+      }).join(" ");
+    };
+
+    const dataPoints = [
+      [cx + r * (v0 / 100) * Math.cos(angles[0]), cy + r * (v0 / 100) * Math.sin(angles[0])],
+      [cx + r * (v1 / 100) * Math.cos(angles[1]), cy + r * (v1 / 100) * Math.sin(angles[1])],
+      [cx + r * (v2 / 100) * Math.cos(angles[2]), cy + r * (v2 / 100) * Math.sin(angles[2])],
+      [cx + r * (v3 / 100) * Math.cos(angles[3]), cy + r * (v3 / 100) * Math.sin(angles[3])],
+      [cx + r * (v4 / 100) * Math.cos(angles[4]), cy + r * (v4 / 100) * Math.sin(angles[4])],
+    ].map(p => `${p[0]},${p[1]}`).join(" ");
+
+    const axisLabels = ["Demand", "Spending", "Walkability", "Low-Risk", "Low-Comp"];
+
+    return (
+      <div className="w-full bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-left">
+        <div className="mb-2">
+          <h5 className="text-xs font-bold text-slate-800">AI Suitability Radar</h5>
+          <p className="text-[10px] text-slate-500">Multi-dimensional Suitability Index</p>
+        </div>
+
+        <div className="flex items-center justify-center h-[180px]">
+          <svg width="260" height="180" viewBox="0 0 260 180" className="overflow-visible">
+            {/* Grid Webs */}
+            <polygon points={getWebPoints(1.0)} fill="none" stroke="rgba(15,23,42,0.06)" strokeWidth={1} />
+            <polygon points={getWebPoints(0.75)} fill="none" stroke="rgba(15,23,42,0.04)" strokeWidth={1} />
+            <polygon points={getWebPoints(0.5)} fill="none" stroke="rgba(15,23,42,0.03)" strokeWidth={1} />
+            <polygon points={getWebPoints(0.25)} fill="none" stroke="rgba(15,23,42,0.02)" strokeWidth={1} />
+
+            {/* Axes */}
+            {angles.map((a, idx) => {
+              const x2 = cx + r * Math.cos(a);
+              const y2 = cy + r * Math.sin(a);
+              const lx = cx + (r + 18) * Math.cos(a);
+              const ly = cy + (r + 8) * Math.sin(a);
+              return (
+                <g key={idx}>
+                  <line x1={cx} y1={cy} x2={x2} y2={y2} stroke="rgba(15,23,42,0.08)" strokeWidth={1} />
+                  <text 
+                    x={lx} 
+                    y={ly} 
+                    fill="#64748B" 
+                    fontSize="7" 
+                    fontWeight="bold"
+                    textAnchor="middle"
+                    alignmentBaseline="middle"
+                  >
+                    {axisLabels[idx]}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Polygon Area (Emerald Green) */}
+            <polygon points={dataPoints} fill="rgba(22,163,74,0.12)" stroke="#16A34A" strokeWidth={2} />
+
+            {/* Data Circles */}
+            {dataPoints.split(" ").map((p, idx) => {
+              const [x, y] = p.split(",").map(Number);
+              return (
+                <circle 
+                  key={idx}
+                  cx={x} 
+                  cy={y} 
+                  r={3.5} 
+                  fill="#16A34A" 
+                  stroke="#ffffff" 
+                  strokeWidth={1.5} 
+                />
+              );
+            })}
+          </svg>
+        </div>
+      </div>
+    );
+  };
+
+  // SVG Break-even Area Chart
+  const renderBreakEvenChart = () => {
+    if (!analysisData) return null;
+    
+    // Profit Margin estimate
+    let profitMargin = 0.15;
+    if (category === "Salon" || category === "Gym") profitMargin = 0.35;
+    else if (category === "Pharmacy" || category === "Bakery" || category === "Coffee Shop") profitMargin = 0.25;
+    else if (category === "Supermarket") profitMargin = 0.08;
+
+    const monthlyNetProfit = (analysisData.predictedRevenueLakhs * 100000) * profitMargin;
+    const initialCapex = analysisData.investmentBreakdown.totalInvestment;
+    
+    const profitData = Array.from({ length: 12 }, (_, i) => {
+      const m = i + 1;
+      return {
+        month: `M${m}`,
+        value: (monthlyNetProfit * m) - initialCapex
+      };
+    });
+
+    const width = 360;
+    const height = 180;
+    const padding = 28;
+    const chartWidth = width - padding * 2;
+    const chartHeight = height - padding * 2;
+
+    const minVal = -initialCapex;
+    const maxVal = (monthlyNetProfit * 12) - initialCapex;
+    const valRange = maxVal - minVal || 1;
+
+    const getX = (index: number) => padding + (index / 11) * chartWidth;
+    const getY = (value: number) => {
+      const ratio = (value - minVal) / valRange;
+      return height - padding - ratio * chartHeight;
+    };
+
+    let pathD = `M ${getX(0)} ${getY(profitData[0].value)}`;
+    for (let i = 1; i < profitData.length; i++) {
+      pathD += ` L ${getX(i)} ${getY(profitData[i].value)}`;
+    }
+
+    const zeroY = getY(0);
+
+    return (
+      <div className="w-full bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-left">
+        <div className="flex justify-between items-center mb-4">
+          <div>
+            <h5 className="text-xs font-bold text-slate-800">12-Month Projections</h5>
+            <p className="text-[10px] text-slate-500">Break-even Payback Tracking</p>
+          </div>
+          <span className="text-[10px] font-extrabold text-emerald-600">ROI: {analysisData.roiMonths} Months</span>
+        </div>
+        
+        <div className="relative w-full h-[180px] flex items-center justify-center">
+          <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} className="overflow-visible">
+            <line x1={padding} y1={padding} x2={width - padding} y2={padding} stroke="rgba(15,23,42,0.03)" strokeWidth={1} />
+            <line x1={padding} y1={height - padding} x2={width - padding} y2={height - padding} stroke="rgba(15,23,42,0.03)" strokeWidth={1} />
+            
+            {/* Zero break even line */}
+            <line x1={padding} y1={zeroY} x2={width - padding} y2={zeroY} stroke="#EF4444" strokeWidth={1.5} strokeDasharray="3 3" />
+            <text x={width - padding - 75} y={zeroY - 4} fill="#EF4444" fontSize="7" fontWeight="bold">Zero Break-even</text>
+
+            {/* Yellow line path */}
+            <path d={pathD} fill="none" stroke="#FFBA00" strokeWidth={2.5} />
+
+            <path 
+              d={`${pathD} L ${getX(11)} ${height - padding} L ${getX(0)} ${height - padding} Z`} 
+              fill="url(#yellow-grad)" 
+              opacity="0.08" 
+            />
+
+            <defs>
+              <linearGradient id="yellow-grad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#FFBA00" />
+                <stop offset="100%" stopColor="#FFBA00" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+
+            {profitData.map((d, idx) => {
+              const cx = getX(idx);
+              const cy = getY(d.value);
+              const isProfit = d.value >= 0;
+              return (
+                <g key={idx}>
+                  <circle 
+                    cx={cx} 
+                    cy={cy} 
+                    r={idx === profitData.length - 1 || idx % 3 === 0 ? 3.5 : 2} 
+                    fill={isProfit ? "#16A34A" : "#EF4444"} 
+                    stroke="#ffffff" 
+                    strokeWidth={1.5} 
+                  />
+                  {(idx === profitData.length - 1 || idx === 0) && (
+                    <text 
+                      x={cx + (idx === 11 ? -32 : 6)} 
+                      y={cy + (idx === 0 ? 12 : -6)} 
+                      fill="#64748B" 
+                      fontSize="7" 
+                      fontWeight="bold"
+                    >
+                      {idx === 0 ? `-₹${Math.round(initialCapex/100000)}L` : `+₹${Math.round(d.value/100000)}L`}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      </div>
+    );
+  };
+
+  // SVG Competitor Ratings Bar Chart
+  const renderCompetitorBarChart = () => {
+    if (!analysisData || !analysisData.competitors || analysisData.competitors.length === 0) return null;
+    
+    const topComps = analysisData.competitors.slice(0, 5);
+    
+    const width = 360;
+    const height = 180;
+    const paddingLeft = 36;
+    const paddingRight = 16;
+    const paddingTop = 24;
+    const paddingBottom = 32;
+    
+    const chartWidth = width - paddingLeft - paddingRight;
+    const chartHeight = height - paddingTop - paddingBottom;
+    const maxVal = 5.0;
+    
+    const getX = (idx: number) => {
+      const colWidth = chartWidth / topComps.length;
+      return paddingLeft + idx * colWidth + colWidth / 4;
+    };
+    
+    const getY = (val: number) => {
+      const ratio = val / maxVal;
+      return height - paddingBottom - ratio * chartHeight;
+    };
+
+    return (
+      <div className="w-full bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-left">
+        <div className="mb-3">
+          <h5 className="text-xs font-bold text-slate-800">Competitors Proximity</h5>
+          <p className="text-[10px] text-slate-500">Comparison of Nearby Ratings (Max 5.0★)</p>
+        </div>
+        
+        <div className="relative w-full h-[180px] flex items-center justify-center">
+          <svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`} className="overflow-visible">
+            {[1, 2, 3, 4, 5].map((tick) => {
+              const yVal = getY(tick);
+              return (
+                <g key={tick}>
+                  <line 
+                    x1={paddingLeft} 
+                    y1={yVal} 
+                    x2={width - paddingRight} 
+                    y2={yVal} 
+                    stroke="rgba(15,23,42,0.04)" 
+                    strokeWidth={1} 
+                  />
+                  <text 
+                    x={paddingLeft - 8} 
+                    y={yVal + 3} 
+                    fill="#64748B" 
+                    fontSize="7" 
+                    fontWeight="bold" 
+                    textAnchor="end"
+                  >
+                    {tick.toFixed(1)}
+                  </text>
+                </g>
+              );
+            })}
+            
+            <line 
+              x1={paddingLeft} 
+              y1={height - paddingBottom} 
+              x2={width - paddingRight} 
+              y2={height - paddingBottom} 
+              stroke="rgba(15,23,42,0.1)" 
+              strokeWidth={1} 
+            />
+
+            {topComps.map((comp, idx) => {
+              const colWidth = chartWidth / topComps.length;
+              const barWidth = colWidth / 2;
+              const x = getX(idx);
+              const val = comp.rating || 3.5;
+              const y = getY(val);
+              const barHeight = height - paddingBottom - y;
+              const nameLabel = comp.name.length > 8 ? comp.name.substring(0, 8) + ".." : comp.name;
+
+              return (
+                <g key={idx}>
+                  <rect
+                    x={x}
+                    y={y}
+                    width={barWidth}
+                    height={barHeight}
+                    fill="#FFBA00"
+                    rx={3}
+                    className="transition-all duration-500"
+                  />
+                  <text
+                    x={x + barWidth / 2}
+                    y={y - 4}
+                    fill="#0f172a"
+                    fontSize="8"
+                    fontWeight="extrabold"
+                    textAnchor="middle"
+                  >
+                    {val.toFixed(1)}
+                  </text>
+                  <text
+                    x={x + barWidth / 2}
+                    y={height - paddingBottom + 12}
+                    fill="#64748B"
+                    fontSize="7"
+                    fontWeight="bold"
+                    textAnchor="middle"
+                  >
+                    {nameLabel}
+                  </text>
+                  <text
+                    x={x + barWidth / 2}
+                    y={height - paddingBottom + 22}
+                    fill="#16A34A"
+                    fontSize="6"
+                    fontWeight="bold"
+                    textAnchor="middle"
+                  >
+                    {comp.distance.toFixed(1)}km
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex-1 flex flex-row w-full h-full overflow-hidden relative bg-white">
+      
+      {/* 1. LEFT PANEL (Width 350px, Light Gray Base) */}
+      <aside className={`shrink-0 bg-zinc-50 border-r border-slate-200 text-slate-800 flex flex-col h-full overflow-hidden select-none transition-[width,opacity] duration-300 ease-in-out smooth-gpu-scroll z-30 md:z-10 absolute md:relative left-0 top-0 ${
+        isLeftPanelOpen ? 'w-full md:w-[420px] opacity-100' : 'w-0 opacity-0 overflow-hidden absolute pointer-events-none'
+      }`}>
+        
+        {/* Panel Selector Tabs */}
+        <div className="flex border-b border-slate-200 bg-white shrink-0">
+          <button
+            onClick={() => setActivePanel("inputs")}
+            className={`flex-1 py-4 text-xs font-extrabold flex items-center justify-center gap-1.5 border-b-2 transition-all ${
+              activePanel === "inputs"
+                ? "border-emerald-500 text-slate-900 bg-slate-50"
+                : "border-transparent text-slate-400 hover:text-slate-600"
+            }`}
+          >
+            <Sliders className="w-4 h-4 text-slate-500" />
+            Configure Profile
+          </button>
+          <button
+            onClick={() => setActivePanel("history")}
+            className={`flex-1 py-4 text-xs font-extrabold flex items-center justify-center gap-1.5 border-b-2 transition-all ${
+              activePanel === "history"
+                ? "border-emerald-500 text-slate-900 bg-slate-50"
+                : "border-transparent text-slate-400 hover:text-slate-600"
+            }`}
+          >
+            <Bookmark className="w-4 h-4 text-slate-500" />
+            Recent Logs ({savedSearches.length})
+          </button>
+        </div>
+
+        {/* User Greeting HUD Card */}
+        <div className="px-5 py-4.5 border-b border-slate-200 bg-white shrink-0 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <img
+              src={user?.avatar_url || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80"}
+              alt={user?.name || "Pushpanathan"}
+              className="w-10 h-10 rounded-xl object-cover border border-emerald-500/20 shadow-md shadow-emerald-500/10"
+            />
+            <div className="flex-1 min-w-0 text-left">
+              <span className="text-xs text-slate-500 font-bold block leading-tight">
+                Good Morning,
+              </span>
+              <span className="text-sm font-extrabold text-slate-900 block truncate mt-0.5">{user?.name || "Pushpanathan"} 👋</span>
+            </div>
+          </div>
+          <button 
+            onClick={() => setIsLeftPanelOpen(false)}
+            className="md:hidden p-1.5 rounded-xl hover:bg-slate-100 text-slate-500 cursor-pointer"
+          >
+            <X className="w-4.5 h-4.5" />
+          </button>
+        </div>
+
+        {/* Scrollable Contents (Inputs / History Logs) */}
+        <div className="flex-1 overflow-y-auto p-5 scrollbar-thin">
+          
+          {activePanel === "inputs" ? (
+            <div className="space-y-4">
+              
+              {/* Business Name */}
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-2 uppercase tracking-wider">Business Name</label>
+                <input
+                  type="text"
+                  value={businessName}
+                  onChange={(e) => setBusinessName(e.target.value)}
+                  className="w-full px-4.5 py-3 text-sm rounded-xl bg-white border border-slate-200 text-slate-800 focus:outline-none focus:border-emerald-500 transition-all placeholder:text-slate-400"
+                />
+              </div>
+
+              {/* Category */}
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-2 uppercase tracking-wider">Venture Category</label>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="w-full px-4.5 py-3 text-sm rounded-xl bg-white border border-slate-200 text-slate-800 focus:outline-none focus:border-emerald-500 transition-all cursor-pointer"
+                >
+                  {['Restaurant', 'Coffee Shop', 'Bakery', 'Pharmacy', 'Gym', 'EV Charging Station', 'Organic Grocery', 'Hospital', 'Salon', 'Hotel', 'Textile Shop', 'Hardware Store'].map(c => (
+                    <option key={c} value={c} className="bg-white text-slate-800 text-sm">{c}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Target Customer Profile */}
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-2 uppercase tracking-wider">Target Customer Cohort</label>
+                <select
+                  value={targetCustomer}
+                  onChange={(e) => setTargetCustomer(e.target.value)}
+                  className="w-full px-4.5 py-3 text-sm rounded-xl bg-white border border-slate-200 text-slate-800 focus:outline-none focus:border-emerald-500 transition-all cursor-pointer"
+                >
+                  <option value="Families" className="bg-white text-slate-800 text-sm">Families (Residential Focussed)</option>
+                  <option value="Students" className="bg-white text-slate-800 text-sm">Students & Young Professionals</option>
+                  <option value="Premium Shoppers" className="bg-white text-slate-800 text-sm">Premium High-Income Cohort</option>
+                  <option value="Industrial Workers" className="bg-white text-slate-800 text-sm">Industrial & Manufacturing Workforce</option>
+                  <option value="General Public" className="bg-white text-slate-800 text-sm">General Mass Market</option>
+                </select>
+              </div>
+
+              {/* Operating Hours */}
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-2 uppercase tracking-wider">Operating Schedule</label>
+                <select
+                  value={operatingHours}
+                  onChange={(e) => setOperatingHours(e.target.value)}
+                  className="w-full px-4.5 py-3 text-sm rounded-xl bg-white border border-slate-200 text-slate-800 focus:outline-none focus:border-emerald-500 transition-all cursor-pointer"
+                >
+                  <option value="09:00 - 22:00" className="bg-white text-slate-800 text-sm">Standard Business Hours (09:00-22:00)</option>
+                  <option value="24 Hours" className="bg-white text-slate-800 text-sm">24 Hours / Shift Operations</option>
+                  <option value="06:00 - 18:00" className="bg-white text-slate-800 text-sm">Early Bird Schedule (06:00-18:00)</option>
+                  <option value="11:00 - 23:00" className="bg-white text-slate-800 text-sm">Late Retail Hours (11:00-23:00)</option>
+                </select>
+              </div>
+
+              {/* Budget slider bounds (Lakhs) */}
+              <div>
+                <div className="flex justify-between items-center mb-1.5">
+                  <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Affordability Budget</label>
+                  <span className="text-xs font-extrabold text-emerald-600">₹{budget} Lakhs</span>
+                </div>
+                <input
+                  type="range"
+                  min="5"
+                  max="150"
+                  step="5"
+                  value={budget}
+                  onChange={(e) => setBudget(Number(e.target.value))}
+                  className="w-full h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                />
+              </div>
+
+              {/* Target Footprint Size */}
+              <div>
+                <div className="flex justify-between items-center mb-1.5">
+                  <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Expected Size</label>
+                  <span className="text-xs font-extrabold text-emerald-600">{businessSize.toLocaleString()} Sq.Ft</span>
+                </div>
+                <input
+                  type="range"
+                  min="300"
+                  max="10000"
+                  step="100"
+                  value={businessSize}
+                  onChange={(e) => setBusinessSize(Number(e.target.value))}
+                  className="w-full h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                />
+              </div>
+
+              {/* Proximity Radius */}
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-2 uppercase tracking-wider">Search Proximity</label>
+                <select
+                  value={radius}
+                  onChange={(e) => setRadius(Number(e.target.value))}
+                  className="w-full px-4.5 py-3 text-sm rounded-xl bg-white border border-slate-200 text-slate-800 focus:outline-none focus:border-emerald-500 transition-all cursor-pointer"
+                >
+                  <option value={1} className="bg-white text-slate-800 text-sm">1 km (Walking Proximity)</option>
+                  <option value={3} className="bg-white text-slate-800 text-sm">3 km (Local Proximity)</option>
+                  <option value={5} className="bg-white text-slate-800 text-sm">5 km (Suburban Area)</option>
+                  <option value={10} className="bg-white text-slate-800 text-sm">10 km (Regional Target)</option>
+                </select>
+              </div>
+
+              {/* Custom Target Location search */}
+              <div className="pt-3.5 border-t border-slate-200 space-y-2">
+                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">Target Location (Area / City)</label>
+                <form onSubmit={handleSidebarLocationSearch} className="flex gap-2">
+                  <div className="relative flex-1">
+                    <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="e.g. Adyar, Salem, RS Puram..."
+                      value={sidebarLocationQuery}
+                      onChange={(e) => setSidebarLocationQuery(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2.5 text-xs rounded-xl bg-white border border-slate-200 text-slate-800 focus:outline-none focus:border-emerald-500 transition-all placeholder:text-slate-400"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-3.5 py-2.5 bg-[#FFBA00] hover:bg-[#FF9F00] text-black font-extrabold rounded-xl text-xs transition-all border border-yellow-400 active:scale-95 cursor-pointer flex items-center justify-center shadow-sm"
+                  >
+                    Search
+                  </button>
+                </form>
+                <div className="text-[11px] font-extrabold text-emerald-600 bg-emerald-50 border border-emerald-100/50 rounded-lg p-2 flex items-center gap-1.5 leading-tight truncate">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+                  <span className="truncate">Active Target: {locationName}</span>
+                </div>
+              </div>
+
+              {/* Quick Presets grid */}
+              <div className="pt-3.5 border-t border-slate-200 space-y-2.5">
+                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">Quick presets (Tamil Nadu Hubs)</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {TAMIL_NADU_DISTRICTS.map((p) => (
+                    <button
+                      key={p.name}
+                      onClick={() => handleLocationPresetSelect(p.name)}
+                      className="px-3 py-2 text-[11px] font-bold border border-slate-200 hover:border-[#FFBA00] bg-white text-slate-600 hover:text-slate-800 rounded-xl active:scale-95 transition-all text-center cursor-pointer"
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {error && (
+                <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-700 text-xs leading-relaxed flex gap-2.5 text-left items-start animate-fade-in">
+                  <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-rose-600" />
+                  <div>
+                    <strong className="font-extrabold block">Location Error</strong>
+                    <span className="text-[11px] font-semibold">{error}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Run Scan Action */}
+              <button
+                onClick={() => runMarketAnalysis()}
+                disabled={loading}
+                className="w-full py-3 mt-2 bg-[#FFBA00] hover:bg-[#FF9F00] text-black font-extrabold rounded-xl text-xs transition-all shadow-md shadow-emerald-500/10 flex items-center justify-center gap-1.5 cursor-pointer active:scale-98 border border-yellow-400"
+              >
+                <Activity className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                {loading ? 'Synthesizing Viability...' : 'Run Viability Check'}
+              </button>
+            </div>
+          ) : (
+            // History Log List
+            <div className="space-y-3.5">
+              {savedSearches.length === 0 ? (
+                <div className="text-center py-12 text-slate-500 space-y-2">
+                  <MapPin className="w-8 h-8 mx-auto opacity-30 animate-pulse text-emerald-500" />
+                  <p className="text-xs font-bold">No diagnostic logs found</p>
+                  <p className="text-[9px] leading-relaxed max-w-[200px] mx-auto text-slate-600">
+                    Click coordinates on the map of Tamil Nadu to run diagnostics.
+                  </p>
+                </div>
+              ) : (
+                savedSearches.map((item) => (
+                  <div
+                    key={item.id}
+                    onClick={() => {
+                      setLatitude(item.lat);
+                      setLongitude(item.lng);
+                      setCategory(item.category);
+                      setBudget(item.budget);
+                      setLocationName(item.locationName);
+                      runMarketAnalysis(item.category, item.locationName, item.lat, item.lng, radius);
+                    }}
+                    className="p-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 hover:border-emerald-500/30 hover:shadow-sm transition-all cursor-pointer text-left space-y-1"
+                  >
+                    <div className="flex justify-between items-start">
+                      <span className="text-[10px] font-bold text-slate-800 truncate max-w-[150px]">{item.businessName || "Expansion Project"}</span>
+                      <span className="text-[8px] text-slate-500">{item.timestamp}</span>
+                    </div>
+                    <p className="text-[9px] text-slate-500 truncate flex items-center gap-1">
+                      <MapPin className="w-2.5 h-2.5" /> {item.locationName}
+                    </p>
+                    <div className="flex justify-between items-center pt-1.5 border-t border-slate-100 mt-1.5">
+                      <span className="text-[8px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 font-extrabold border border-emerald-100 uppercase">{item.category}</span>
+                      <span className="text-[9px] font-extrabold text-emerald-600">{item.score}% Score</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* OSM Alert Warning */}
+          <div className="mt-5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[10px] leading-relaxed flex gap-2.5 text-left">
+            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-500" />
+            <span>
+              <strong>OSM POIs check:</strong> Click anywhere on the map of Tamil Nadu to run analytics.
+            </span>
+          </div>
+
+        </div>
+
+      </aside>
+
+      {/* 2. MIDDLE GIS MAP FRAME */}
+      <section className="flex-1 h-full relative bg-[#FAFAF9] z-10 md:z-20">
+        
+        {/* Floating Map Layers Selector Widget */}
+        <div className="absolute top-4 left-4 z-[1000] bg-white rounded-2xl border border-slate-200/80 p-1.5 shadow-lg flex flex-col gap-1 text-slate-700 animate-fade-in select-none">
+          <span className="text-[8px] font-extrabold uppercase tracking-wider text-slate-400 px-2 py-1 flex items-center gap-1 border-b border-slate-100 mb-0.5 pb-1">
+            <Layers className="w-2.5 h-2.5 text-slate-500" /> Visual Layers
+          </span>
+          <div className="flex flex-col gap-1 w-36">
+            {[
+              { id: 'default', label: 'Default Cartography' },
+              { id: 'population', label: 'Demographics Density' },
+              { id: 'traffic', label: 'Traffic Corridors' },
+              { id: 'satellite', label: 'Satellite Visuals' }
+            ].map((layer) => {
+              const isActive = mapLayer === layer.id;
+              return (
+                <button
+                  key={layer.id}
+                  onClick={() => setMapLayer(layer.id as any)}
+                  className={`px-3 py-1.5 rounded-xl text-[10px] font-bold text-left transition-all active:scale-[0.98] ${
+                    isActive
+                      ? 'bg-emerald-600 text-white shadow-md shadow-emerald-500/20'
+                      : 'hover:bg-slate-50 text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {layer.label}
+                </button>
+              );
+            })}
+            
+            <div className="px-3 py-1.5 rounded-xl text-[10px] font-bold text-left text-slate-400 flex items-center justify-between bg-slate-50 border border-slate-150">
+              <span>Competitors Radar</span>
+              <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+            </div>
+          </div>
+        </div>
+
+        {/* Localized district search lookup (cloned UX) + Mobile Toggles */}
+        <div className="absolute top-4 right-4 z-[1000] no-print flex items-center gap-2">
+          {/* Mobile Filter Trigger Button */}
+          <button
+            onClick={() => setIsLeftPanelOpen(!isLeftPanelOpen)}
+            className="md:hidden p-2.5 bg-white rounded-xl border border-slate-200 shadow-md text-slate-700 active:scale-95 cursor-pointer hover:bg-slate-50"
+            title="Toggle Configuration"
+          >
+            <Sliders className="w-4 h-4 text-slate-600" />
+          </button>
+
+          <form onSubmit={handleSearchSubmit} className="flex items-center relative w-48 sm:w-60">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+            <input
+              type="text"
+              placeholder="Search area (e.g. RS Puram, Adyar)..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-white border border-slate-200/80 shadow-md focus:outline-none focus:border-emerald-600 transition-all text-slate-800 placeholder:text-slate-400"
+            />
+          </form>
+        </div>
+
+        {/* Leaflet container */}
+        <div className="absolute inset-0 w-full h-full">
+          {isMounted && (
+            <MapContainer
+              center={[latitude, longitude]}
+              zoom={9}
+              style={{ height: '100%', width: '100%' }}
+              scrollWheelZoom={true}
+            >
+              {mapLayer === 'satellite' ? (
+                <TileLayer
+                  attribution='&copy; ESRI World Imagery'
+                  url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+                />
+              ) : mapLayer === 'traffic' ? (
+                <TileLayer
+                  attribution='&copy; CartoDB Voyager'
+                  url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
+                />
+              ) : (
+                <TileLayer
+                  attribution='&copy; OpenStreetMap contributors'
+                  url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                  className={isDark ? 'dark-theme-map' : ''}
+                />
+              )}
+
+              <MapController 
+                center={[latitude, longitude]} 
+                isLeftPanelOpen={isLeftPanelOpen}
+                isRightPanelOpen={isRightPanelOpen}
+              />
+              <MapEventsHandler onMapClick={handleMapClick} />
+
+            {/* Circular Search radius bounds overlay */}
+            {analysisData && (
+              <Circle
+                center={[latitude, longitude]}
+                radius={radius * 1000}
+                pathOptions={{ 
+                  color: '#10b981', 
+                  fillColor: '#10b981', 
+                  fillOpacity: mapLayer === 'population' ? 0.25 : 0.08,
+                  weight: 2
+                }}
+              />
+            )}
+
+            {/* Central Searched Pin (Indigo DivIcon) */}
+            <Marker position={[latitude, longitude]} icon={L.divIcon({
+              className: "pulse-marker",
+              html: `<div class="w-5 h-5 rounded-full bg-emerald-600 border-2 border-white shadow-xl flex items-center justify-center"><div class="w-1.5 h-1.5 bg-white rounded-full"></div></div>`,
+              iconSize: [20, 20],
+              iconAnchor: [10, 10]
+            })}>
+              <Popup>
+                <div className="p-1.5 text-slate-800 dark:text-white">
+                  <h4 className="font-extrabold text-xs text-emerald-600">Scan Center</h4>
+                  <p className="text-[10px] text-slate-400 mt-0.5">{locationName}</p>
+                </div>
+              </Popup>
+            </Marker>
+
+            {/* Render Simulated Demographic Heat Zones if Population Layer Active */}
+            {mapLayer === 'population' && (
+              <>
+                <Circle center={[latitude + 0.015, longitude - 0.01]} radius={1200} pathOptions={{ color: '#0ea5e9', fillColor: '#0ea5e9', fillOpacity: 0.3, stroke: false }} />
+                <Circle center={[latitude - 0.02, longitude + 0.015]} radius={1600} pathOptions={{ color: '#0ea5e9', fillColor: '#0ea5e9', fillOpacity: 0.25, stroke: false }} />
+                <Circle center={[latitude + 0.005, longitude + 0.025]} radius={900} pathOptions={{ color: '#0ea5e9', fillColor: '#0ea5e9', fillOpacity: 0.4, stroke: false }} />
+              </>
+            )}
+
+            {/* Competitor Pins (Rose DivIcon with C Character) */}
+            {analysisData?.competitors?.map((comp: any, idx: number) => (
+              <Marker 
+                key={idx} 
+                position={[comp.lat, comp.lng]}
+                icon={L.divIcon({
+                  html: `<div class="w-4.5 h-4.5 rounded-full bg-rose-500 border-2 border-white shadow-md flex items-center justify-center text-[9px] text-white font-extrabold cursor-pointer hover:scale-115 transition-all">C</div>`,
+                  className: "",
+                  iconSize: [18, 18],
+                  iconAnchor: [9, 9]
+                })}
+              >
+                <Popup>
+                  <div className="p-2 text-slate-900 font-sans min-w-44">
+                    <h5 className="font-extrabold text-xs text-slate-900 truncate">{comp.name}</h5>
+                    <p className="text-[10px] text-slate-500 mt-0.5 truncate">{comp.category}</p>
+                    <div className="flex items-center gap-1.5 mt-1.5 text-[10px]">
+                      <span className="flex items-center gap-0.5 text-amber-500 font-bold">
+                        <Star className="w-3 h-3 fill-amber-400 text-amber-500" /> {comp.rating}
+                      </span>
+                      <span className="text-slate-400">({comp.reviews} reviews)</span>
+                    </div>
+                    <p className="text-[10px] text-emerald-600 font-semibold mt-1">
+                      Distance: {comp.distance.toFixed(2)} km
+                    </p>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
+          </MapContainer>
+          )}
+        </div>
+
+        {/* Collapsible toggle handles */}
+        <button
+          onClick={() => setIsRightPanelOpen(!isRightPanelOpen)}
+          className="absolute top-28 right-0 z-[1000] w-6 h-12 bg-white border border-slate-200 hover:border-[#FFBA00] rounded-l-xl flex items-center justify-center text-slate-500 hover:text-slate-800 cursor-pointer shadow-md transition-all duration-300"
+        >
+          {isRightPanelOpen ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4 text-slate-600" />}
+        </button>
+
+      </section>
+
+      {/* 3. RIGHT COLLAPSIBLE PREDICTION PANEL (Light Gray Base) */}
+      <aside className={`shrink-0 bg-zinc-50 border-l border-slate-200 text-slate-800 flex flex-col h-full overflow-y-auto p-5 scrollbar-thin transition-[width,opacity] duration-300 ease-in-out smooth-gpu-scroll z-30 md:z-10 absolute md:relative right-0 top-0 ${
+        isRightPanelOpen ? 'w-full md:w-[480px] opacity-100' : 'w-0 opacity-0 overflow-hidden p-0 border-l-0 absolute pointer-events-none'
+      }`}>
+        
+        {analysisData ? (
+          <div className="space-y-6">
+            
+            {/* Header info */}
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-widest flex items-center gap-1">
+                  <Compass className="w-3 h-3 text-emerald-600" /> Geospatial Scorecard
+                </span>
+                
+                <div className="flex items-center gap-2">
+                  {/* Active Backend vs Local Simulation state badge */}
+                  <span className={`px-2 py-0.5 text-[8px] font-bold rounded border ${
+                    backendStatus === 'connected'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-amber-50 border-amber-200 text-amber-700'
+                  }`}>
+                    {backendStatus === 'connected' ? 'API Active' : 'Simulated'}
+                  </span>
+
+                  {/* Mobile Close Button */}
+                  <button 
+                    onClick={() => setIsRightPanelOpen(false)}
+                    className="md:hidden p-1 rounded-xl hover:bg-slate-200 text-slate-500 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <h2 className="text-base font-extrabold text-slate-900 mt-2.5 truncate">{analysisData.district} Area Diagnostic</h2>
+              <p className="text-[10px] text-slate-500 mt-0.5 truncate flex items-center gap-1">
+                <MapPin className="w-3.5 h-3.5 text-slate-400" /> {analysisData.locationName}
+              </p>
+            </div>
+
+            {/* Suitability circular gauge */}
+            <div className="space-y-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Venture Suitability</span>
+              <OpportunityRadialGauge score={analysisData.suitabilityScore} />
+            </div>
+
+            {/* AI Advisor Diagnostics Panel */}
+            {analysisData.aiAnalysis && (
+              <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-4 shadow-sm text-left">
+                <span className="text-[9px] font-bold text-emerald-600 uppercase tracking-wider block border-b border-slate-100 pb-1.5 flex items-center gap-1">
+                  <Activity className="w-3.5 h-3.5 text-emerald-600" /> AI Advisor Diagnostics
+                </span>
+                
+                {/* Executive Summary */}
+                <div className="space-y-1">
+                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">Executive Summary</span>
+                  <p className="text-[11px] text-slate-600 leading-relaxed font-medium">
+                    {analysisData.aiAnalysis.executive_summary}
+                  </p>
+                </div>
+
+                {/* SWOT Matrix Summary */}
+                {analysisData.aiAnalysis.swot_analysis && (
+                  <div className="space-y-2">
+                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">SWOT Metrics</span>
+                    <div className="grid grid-cols-2 gap-2 text-[10px]">
+                      <div className="p-2 rounded bg-emerald-50 border border-emerald-100">
+                        <span className="font-extrabold text-emerald-800 block text-[9px] uppercase">Strengths</span>
+                        <p className="text-slate-600 mt-0.5 leading-snug truncate" title={analysisData.aiAnalysis.swot_analysis.strengths[0]}>
+                          • {analysisData.aiAnalysis.swot_analysis.strengths[0]}
+                        </p>
+                      </div>
+                      <div className="p-2 rounded bg-rose-50 border border-rose-100">
+                        <span className="font-extrabold text-rose-800 block text-[9px] uppercase">Weaknesses</span>
+                        <p className="text-slate-600 mt-0.5 leading-snug truncate" title={analysisData.aiAnalysis.swot_analysis.weaknesses[0]}>
+                          • {analysisData.aiAnalysis.swot_analysis.weaknesses[0]}
+                        </p>
+                      </div>
+                      <div className="p-2 rounded bg-sky-50 border border-sky-100">
+                        <span className="font-extrabold text-sky-800 block text-[9px] uppercase">Opportunities</span>
+                        <p className="text-slate-600 mt-0.5 leading-snug truncate" title={analysisData.aiAnalysis.swot_analysis.opportunities[0]}>
+                          • {analysisData.aiAnalysis.swot_analysis.opportunities[0]}
+                        </p>
+                      </div>
+                      <div className="p-2 rounded bg-amber-50 border border-amber-100">
+                        <span className="font-extrabold text-amber-800 block text-[9px] uppercase">Threats</span>
+                        <p className="text-slate-600 mt-0.5 leading-snug truncate" title={analysisData.aiAnalysis.swot_analysis.threats[0]}>
+                          • {analysisData.aiAnalysis.swot_analysis.threats[0]}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Recommendations */}
+                {analysisData.aiAnalysis.top_5_business_recommendations && (
+                  <div className="space-y-1.5">
+                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">Recommended Directions</span>
+                    <ul className="space-y-1 text-[11px] text-slate-600 list-disc pl-4 font-medium">
+                      {analysisData.aiAnalysis.top_5_business_recommendations.slice(0, 3).map((rec: string, idx: number) => (
+                        <li key={idx}>{rec}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* KPIs Block */}
+            <div className="grid grid-cols-2 gap-3.5">
+              <div className="p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between shadow-sm">
+                <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Projected Revenue</span>
+                <div className="mt-3">
+                  <span className="text-sm font-extrabold text-slate-900 leading-tight block">
+                    {analysisData.aiAnalysis?.expected_monthly_revenue || `₹${analysisData.predictedRevenueLakhs.toFixed(1)}L /mo`}
+                  </span>
+                  <span className="block text-[8px] text-emerald-600 font-bold mt-1.5 flex items-center gap-0.5 uppercase">
+                    <TrendingUp className="w-2.5 h-2.5 text-emerald-600" /> High Potential
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between shadow-sm">
+                <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Risk Level</span>
+                <div className="mt-3">
+                  <span className="text-sm font-extrabold text-slate-900 leading-tight block">
+                    {analysisData.aiAnalysis?.risk_level ? `${analysisData.aiAnalysis.risk_level} Risk` : `${analysisData.riskScore}% Factor`}
+                  </span>
+                  <span className={`block text-[8px] font-extrabold mt-1.5 uppercase ${
+                    analysisData.suitabilityScore >= 70 ? 'text-emerald-600' : analysisData.suitabilityScore <= 42 ? 'text-rose-600' : 'text-amber-500'
+                  }`}>
+                    {getRiskLabel(analysisData.suitabilityScore)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* AI custom SVG charts for previewing inside Right Panel */}
+            <div className="space-y-4">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Performance Indices</span>
+              {renderRadarChart()}
+            </div>
+
+            {/* Save / PDF actions */}
+            <div className="flex gap-2">
+              <button
+                onClick={handleSaveReport}
+                disabled={saveSuccess}
+                className={`flex-1 py-3 text-xs font-bold rounded-xl border transition-all flex items-center justify-center gap-1.5 active:scale-98 cursor-pointer ${
+                  saveSuccess
+                    ? 'border-emerald-250 bg-emerald-50 text-emerald-600 font-extrabold'
+                    : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                }`}
+              >
+                {saveSuccess ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Bookmark className="w-3.5 h-3.5 text-slate-500" />}
+                {saveSuccess ? 'Report Saved' : 'Save Report'}
+              </button>
+              <button
+                onClick={() => setShowReportModal(true)}
+                className="py-3 px-4 bg-[#FFBA00] hover:bg-[#FF9F00] text-black border border-yellow-400 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 active:scale-98 cursor-pointer shadow-md"
+              >
+                <BarChart3 className="w-4 h-4 text-black" />
+                Analyze
+              </button>
+            </div>
+
+          </div>
+        ) : (
+          <div className="h-full flex flex-col items-center justify-center text-center p-4">
+            <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center border border-slate-200 mb-3 animate-pulse">
+              <Search className="w-5 h-5 text-slate-400" />
+            </div>
+            <h4 className="text-sm font-extrabold text-slate-700">Geospatial Diagnostic Ready</h4>
+            <p className="text-xs text-slate-500 mt-1.5 leading-relaxed max-w-[240px]">
+              Select coordinates on the map of Tamil Nadu to run predictive diagnostics.
+            </p>
+          </div>
+        )}
+
+      </aside>
+
+      {/* 4. PREMIUM REPORT MODAL OVERLAY (With custom SVG charts, printable) */}
+      {showReportModal && analysisData && (
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center p-4 md:p-6 bg-slate-950/75 backdrop-blur-md overflow-y-auto animate-fade-in select-none">
+          <div className="relative w-full max-w-5xl bg-white rounded-3xl shadow-2xl border border-slate-200/50 flex flex-col overflow-hidden max-h-[90vh] animate-scale-up text-slate-800 font-sans">
+            
+            {/* Modal Header */}
+            <div className="px-6 py-4 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between shrink-0 no-print">
+              <div className="flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-emerald-600 flex items-center justify-center">
+                  <TrendingUp className="w-4 h-4 text-white" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-extrabold text-slate-900 leading-tight">Venture Feasibility Report</h2>
+                  <p className="text-[10px] text-slate-500">Venture: {businessName} ({category})</p>
+                </div>
+              </div>
+              
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={handleSaveReport}
+                  disabled={saveSuccess}
+                  className="px-3.5 py-2 text-xs font-bold border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 rounded-xl transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
+                >
+                  <Bookmark className="w-3.5 h-3.5" />
+                  {saveSuccess ? 'Saved' : 'Save To Hub'}
+                </button>
+                <button
+                  onClick={() => window.print()}
+                  className="px-3.5 py-2 text-xs font-bold border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 rounded-xl transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print PDF
+                </button>
+                <button
+                  onClick={() => setShowReportModal(false)}
+                  className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl transition-all cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable contents */}
+            <div className="flex-1 overflow-y-auto p-6 md:p-8 space-y-8 scrollbar-thin print-content">
+              
+              {/* Executive indicators */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
+                <div className="p-5 rounded-2xl bg-slate-50 border border-slate-100 flex flex-col justify-between">
+                  <div className="flex items-center gap-2 text-slate-400">
+                    <Info className="w-4 h-4" />
+                    <span className="text-[10px] font-bold uppercase tracking-wider">Feasibility Label</span>
+                  </div>
+                  <div className="mt-4">
+                    <span className={`text-2xl font-extrabold ${
+                      analysisData.suitabilityScore >= 70 ? 'text-emerald-600' : analysisData.suitabilityScore <= 42 ? 'text-rose-600' : 'text-amber-500'
+                    }`}>
+                      {analysisData.suitabilityScore >= 85 ? 'Excellent Suitability' : analysisData.suitabilityScore >= 70 ? 'Highly Viable' : analysisData.suitabilityScore >= 50 ? 'Conditionally Viable' : 'High Risk Area'}
+                    </span>
+                    <p className="text-xs text-slate-500 mt-1">Based on local POIs spatial distribution.</p>
+                  </div>
+                </div>
+
+                <div className="p-5 rounded-2xl bg-slate-50 border border-slate-100 flex flex-col justify-between">
+                  <div className="flex items-center gap-2 text-slate-400">
+                    <DollarSign className="w-4 h-4" />
+                    <span className="text-[10px] font-bold uppercase tracking-wider">Projected Capex Budget</span>
+                  </div>
+                  <div className="mt-4">
+                    <span className="text-2xl font-extrabold text-slate-900">
+                      ₹{Math.round(analysisData.investmentBreakdown.totalInvestment / 100000)} Lakhs
+                    </span>
+                    <p className="text-xs text-slate-500 mt-1">Total investment outline estimate.</p>
+                  </div>
+                </div>
+
+                <div className="p-5 rounded-2xl bg-slate-50 border border-slate-100 flex flex-col justify-between">
+                  <div className="flex items-center gap-2 text-slate-400">
+                    <Activity className="w-4 h-4" />
+                    <span className="text-[10px] font-bold uppercase tracking-wider">Payback ROI Horizon</span>
+                  </div>
+                  <div className="mt-4">
+                    <span className="text-2xl font-extrabold text-slate-900">
+                      {analysisData.roiMonths} Months
+                    </span>
+                    <p className="text-xs text-slate-500 mt-1">Estimated break-even timeframe.</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Custom SVG Charts Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <div>
+                  {renderRadarChart()}
+                </div>
+                <div>
+                  {renderBreakEvenChart()}
+                </div>
+                <div>
+                  {renderCompetitorBarChart()}
+                </div>
+              </div>
+
+              {/* Detailed metrics breakdown */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-left">
+                
+                {/* Demographic detailed HUD block */}
+                <div className="p-5 border border-slate-200 rounded-2xl bg-white space-y-4">
+                  <div className="flex justify-between items-baseline">
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Demographic Metrics</h4>
+                    <span className="text-[9px] text-slate-400">Density: {analysisData.demographics.populationDensity} / km²</span>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-100 text-xs">
+                    <div className="flex justify-between items-center text-emerald-800">
+                      <span className="font-semibold">Local Population Footprint:</span>
+                      <span className="font-extrabold text-sm">{analysisData.demographics.population.toLocaleString()}</span>
+                    </div>
+                    <p className="text-[10px] text-emerald-600 mt-1 leading-snug">
+                      {analysisData.demographics.population >= 100000 
+                        ? 'Stable consumer footprint with dense urban cluster.' 
+                        : 'Low-to-medium cluster density. Focus on regional outreach.'}
+                    </p>
+                  </div>
+
+                  <div className="space-y-3">
+                    {[
+                      { label: "Literacy rate", val: analysisData.demographics.literacyRate, color: "bg-emerald-500" },
+                      { label: "Employment rate", val: analysisData.demographics.employmentRate, color: "bg-sky-500" },
+                      { label: "Urban ratio", val: analysisData.demographics.urbanPercent, color: "bg-purple-500" }
+                    ].map((item, idx) => (
+                      <div key={idx} className="space-y-1">
+                        <div className="flex justify-between text-[10px] font-bold">
+                          <span className="text-slate-500">{item.label}</span>
+                          <span className="text-slate-800">{item.val}%</span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div className={`h-full ${item.color} rounded-full`} style={{ width: `${item.val}%` }}></div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Investment cost breakdown */}
+                <div className="p-5 border border-slate-200 rounded-2xl bg-white space-y-4">
+                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Venture Capital Breakdown</h4>
+                  
+                  <div className="space-y-2.5 text-xs text-slate-600">
+                    {[
+                      { label: 'Security Advance (6 Months)', value: analysisData.investmentBreakdown.rentAdvance },
+                      { label: 'Interior Fit-out & Design', value: analysisData.investmentBreakdown.interiorDesign },
+                      { label: 'Licenses & Compliance', value: analysisData.investmentBreakdown.licenses },
+                      { label: 'Initial Staff Salaries', value: analysisData.investmentBreakdown.staffSalaries },
+                      { label: 'Promotional Marketing', value: analysisData.investmentBreakdown.marketing },
+                      { label: 'Working Capital Reserve', value: analysisData.investmentBreakdown.workingCapital }
+                    ].map((item, idx) => (
+                      <div key={idx} className="flex justify-between py-1 border-b border-slate-50">
+                        <span className="text-slate-500">{item.label}</span>
+                        <span className="font-extrabold text-slate-800">₹{(item.value / 100000).toFixed(2)}L</span>
+                      </div>
+                    ))}
+                    <div className="flex justify-between pt-2 text-sm font-extrabold text-slate-900">
+                      <span>Total Estimated CAPEX</span>
+                      <span className="text-emerald-600">₹{(analysisData.investmentBreakdown.totalInvestment / 100000).toFixed(2)} Lakhs</span>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+
+              {/* Detailed AI Diagnostic Report */}
+              {analysisData.aiAnalysis && (
+                <div className="p-6 border border-slate-200 rounded-2xl bg-white space-y-6 text-left">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                      <Activity className="w-4 h-4 text-emerald-600" /> AI Feasibility Diagnostic Analysis
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">Parsed report generated by OpenRouter based on OpenStreetMap real POIs.</p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {/* Summary & Saturation */}
+                    <div className="space-y-4">
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Executive Summary</span>
+                        <p className="text-xs text-slate-600 leading-relaxed mt-1 font-medium">{analysisData.aiAnalysis.executive_summary}</p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Competitor & Saturation Analysis</span>
+                        <p className="text-xs text-slate-600 leading-relaxed mt-1 font-medium">{analysisData.aiAnalysis.competitor_analysis}</p>
+                        <p className="text-xs text-slate-500 mt-1 leading-snug">Saturation Details: <span className="font-extrabold text-slate-700">{analysisData.aiAnalysis.market_saturation}</span></p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Accessibility & Population Opportunity</span>
+                        <p className="text-xs text-slate-600 leading-relaxed mt-1 font-medium">Accessibility Score: {analysisData.aiAnalysis.accessibility_score || 80}/100. {analysisData.aiAnalysis.population_opportunity}</p>
+                        <p className="text-xs text-slate-600 leading-relaxed mt-1 font-medium">Traffic Potential: {analysisData.aiAnalysis.traffic_opportunity}</p>
+                      </div>
+                    </div>
+
+                    {/* SWOT & Recommendations */}
+                    <div className="space-y-4">
+                      {/* SWOT Matrix */}
+                      {analysisData.aiAnalysis.swot_analysis && (
+                        <div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-2">SWOT Matrix</span>
+                          <div className="grid grid-cols-2 gap-3 text-xs">
+                            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-100">
+                              <span className="font-extrabold text-emerald-800 block text-[10px] uppercase">Strengths</span>
+                              <ul className="list-disc pl-3 mt-1 text-[10px] text-slate-700 space-y-0.5">
+                                {analysisData.aiAnalysis.swot_analysis.strengths.map((s: string, i: number) => <li key={i}>{s}</li>)}
+                              </ul>
+                            </div>
+                            <div className="p-3 rounded-xl bg-rose-50 border border-rose-100">
+                              <span className="font-extrabold text-rose-800 block text-[10px] uppercase">Weaknesses</span>
+                              <ul className="list-disc pl-3 mt-1 text-[10px] text-slate-700 space-y-0.5">
+                                {analysisData.aiAnalysis.swot_analysis.weaknesses.map((w: string, i: number) => <li key={i}>{w}</li>)}
+                              </ul>
+                            </div>
+                            <div className="p-3 rounded-xl bg-sky-50 border border-sky-100">
+                              <span className="font-extrabold text-sky-800 block text-[10px] uppercase">Opportunities</span>
+                              <ul className="list-disc pl-3 mt-1 text-[10px] text-slate-700 space-y-0.5">
+                                {analysisData.aiAnalysis.swot_analysis.opportunities.map((o: string, i: number) => <li key={i}>{o}</li>)}
+                              </ul>
+                            </div>
+                            <div className="p-3 rounded-xl bg-amber-50 border border-amber-100">
+                              <span className="font-extrabold text-amber-800 block text-[10px] uppercase">Threats</span>
+                              <ul className="list-disc pl-3 mt-1 text-[10px] text-slate-700 space-y-0.5">
+                                {analysisData.aiAnalysis.swot_analysis.threats.map((t: string, i: number) => <li key={i}>{t}</li>)}
+                              </ul>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Anchor Infrastructure & Strategic Growth Drivers */}
+                  <div className="border-t border-slate-100 pt-6">
+                    <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider block mb-3 flex items-center gap-1">
+                      <Layers className="w-4 h-4 text-emerald-600" /> Anchor Infrastructure & Strategic Growth Drivers
+                    </span>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                      {/* Healthcare Anchor */}
+                      <div className="p-3.5 rounded-xl bg-blue-50/50 border border-blue-100/50 space-y-1.5">
+                        <span className="font-extrabold text-blue-800 text-[10px] uppercase block">🏥 Healthcare Anchors</span>
+                        <div className="text-slate-600">
+                          <span className="font-bold text-slate-800 text-[11px]">
+                            {analysisData.categorized_pois?.healthcare?.length || 0} Facilities Detected
+                          </span>
+                          <ul className="list-disc pl-4 mt-1.5 text-[10px] text-slate-600 space-y-1">
+                            {analysisData.categorized_pois?.healthcare && analysisData.categorized_pois.healthcare.length > 0 ? (
+                              analysisData.categorized_pois.healthcare.slice(0, 3).map((item: any, idx: number) => (
+                                <li key={idx} className="truncate" title={item.name}>
+                                  {item.name} <span className="text-slate-400 font-normal">({item.distance.toFixed(1)}km)</span>
+                                </li>
+                              ))
+                            ) : (
+                              <li className="text-slate-400 list-none pl-0">No healthcare anchors in search radius.</li>
+                            )}
+                          </ul>
+                        </div>
+                      </div>
+
+                      {/* Education Anchor */}
+                      <div className="p-3.5 rounded-xl bg-purple-50/50 border border-purple-100/50 space-y-1.5">
+                        <span className="font-extrabold text-purple-800 text-[10px] uppercase block">🎓 Educational Anchors</span>
+                        <div className="text-slate-600">
+                          <span className="font-bold text-slate-800 text-[11px]">
+                            {analysisData.categorized_pois?.education?.length || 0} Institutions Detected
+                          </span>
+                          <ul className="list-disc pl-4 mt-1.5 text-[10px] text-slate-600 space-y-1">
+                            {analysisData.categorized_pois?.education && analysisData.categorized_pois.education.length > 0 ? (
+                              analysisData.categorized_pois.education.slice(0, 3).map((item: any, idx: number) => (
+                                <li key={idx} className="truncate" title={item.name}>
+                                  {item.name} <span className="text-slate-400 font-normal">({item.distance.toFixed(1)}km)</span>
+                                </li>
+                              ))
+                            ) : (
+                              <li className="text-slate-400 list-none pl-0">No educational anchors in search radius.</li>
+                            )}
+                          </ul>
+                        </div>
+                      </div>
+
+                      {/* Transit Anchor */}
+                      <div className="p-3.5 rounded-xl bg-amber-50/50 border border-amber-100/50 space-y-1.5">
+                        <span className="font-extrabold text-amber-800 text-[10px] uppercase block">🚌 Transit & Commuter Nodes</span>
+                        <div className="text-slate-600">
+                          <span className="font-bold text-slate-800 text-[11px]">
+                            {analysisData.categorized_pois?.transportation?.length || 0} Transit Points Detected
+                          </span>
+                          <ul className="list-disc pl-4 mt-1.5 text-[10px] text-slate-600 space-y-1">
+                            {analysisData.categorized_pois?.transportation && analysisData.categorized_pois.transportation.length > 0 ? (
+                              analysisData.categorized_pois.transportation.slice(0, 3).map((item: any, idx: number) => (
+                                <li key={idx} className="truncate" title={item.name}>
+                                  {item.name} <span className="text-slate-400 font-normal">({item.distance.toFixed(1)}km)</span>
+                                </li>
+                              ))
+                            ) : (
+                              <li className="text-slate-400 list-none pl-0">No transit anchors in search radius.</li>
+                            )}
+                          </ul>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 p-3.5 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+                      <span className="font-extrabold text-slate-700 block mb-1 text-[9px] uppercase tracking-wide">Infrastructure Impact Analysis (AI Grounding)</span>
+                      <p className="text-slate-600 leading-relaxed font-medium">
+                        {analysisData.aiAnalysis.population_opportunity} {analysisData.aiAnalysis.traffic_opportunity}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-slate-100 pt-4 grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {/* recommendations list */}
+                    {analysisData.aiAnalysis.top_5_business_recommendations && (
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-2">Top 5 Business Expansion Directions</span>
+                        <ul className="space-y-1 text-xs text-slate-700 list-decimal pl-4 font-semibold">
+                          {analysisData.aiAnalysis.top_5_business_recommendations.map((rec: string, idx: number) => (
+                            <li key={idx} className="leading-snug">{rec}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* final recommendations */}
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Final Expansion Verdict</span>
+                      <p className="text-xs text-slate-700 font-bold leading-relaxed">{analysisData.aiAnalysis.final_recommendation}</p>
+                      <p className="text-[10px] text-slate-500 mt-2">Overall Growth Index: <span className="font-extrabold text-emerald-600">{analysisData.aiAnalysis.growth_potential || 70}%</span></p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Competitors list table */}
+              <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white text-left">
+                <div className="px-5 py-4 border-b border-slate-150 bg-slate-50/50 flex justify-between items-center">
+                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Geospatial Competitor Log</h4>
+                  <span className="text-[10px] px-2 py-0.5 bg-slate-100 text-slate-500 font-bold rounded-full">Count: {analysisData.competitors?.length || 0}</span>
+                </div>
+                
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50/30 text-slate-400 font-bold uppercase text-[9px] tracking-wider border-b border-slate-150">
+                        <th className="py-3 px-5">Merchant Name</th>
+                        <th className="py-3 px-5">Proximity</th>
+                        <th className="py-3 px-5">Rating</th>
+                        <th className="py-3 px-5">Schedule</th>
+                        <th className="py-3 px-5">Est. Busyness Score</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-slate-700 font-medium">
+                      {analysisData.competitors.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-8 text-center text-slate-400 font-bold">No direct competitors found inside scan radius.</td>
+                        </tr>
+                      ) : (
+                        analysisData.competitors.map((comp: any, idx: number) => {
+                          const busy = Math.round(40 + (comp.rating * 8) + (comp.reviews % 25));
+                          return (
+                            <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
+                              <td className="py-3.5 px-5 font-bold text-slate-900">{comp.name}</td>
+                              <td className="py-3.5 px-5 text-slate-500">{comp.distance.toFixed(2)} km</td>
+                              <td className="py-3.5 px-5">
+                                <span className="inline-flex items-center gap-1 font-bold text-amber-500 bg-amber-50 px-2 py-0.5 rounded border border-amber-100">
+                                  <Star className="w-3 h-3 fill-amber-400" /> {comp.rating.toFixed(1)}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-5">
+                                <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${
+                                  comp.isOpenNow ? 'bg-emerald-50 text-emerald-700 border border-emerald-100' : 'bg-rose-50 text-rose-700 border border-rose-100'
+                                }`}>
+                                  {comp.isOpenNow ? 'Open Now' : 'Closed'}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-5">
+                                <div className="flex items-center gap-2">
+                                  <div className="w-16 h-2 bg-slate-100 rounded-full overflow-hidden shrink-0">
+                                    <div 
+                                      className={`h-full rounded-full ${busy > 75 ? 'bg-rose-500' : busy > 55 ? 'bg-amber-500' : 'bg-emerald-500'}`} 
+                                      style={{ width: `${busy}%` }}
+                                    ></div>
+                                  </div>
+                                  <span className="font-extrabold text-[10px] text-slate-500">{busy}%</span>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+            </div>
+
+            {/* Modal actions */}
+            <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/50 flex justify-end shrink-0 no-print">
+              <button
+                onClick={() => setShowReportModal(false)}
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all active:scale-95 cursor-pointer shadow-md shadow-emerald-500/10"
+              >
+                Close Evaluation Sheet
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+};
+
+export default MarketSearch;

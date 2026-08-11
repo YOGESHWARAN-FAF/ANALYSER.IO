@@ -1,0 +1,397 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-brand-50: #FFFDF5;
+  --color-brand-100: #FFF7D6;
+  --color-brand-500: #FFBA00;
+  --color-brand-600: #FF9F00;
+  --color-brand-700: #E6A700;
+  
+  --color-accent-500: #FFBA00;
+  --color-accent-600: #FF9F00;
+  
+  /* Predictor-specific Palette (Modern Light Theme + Dark Sidebar Elements) */
+  --color-canvas-bg: #FAFAF9;
+  --color-card-bg: #FFFFFF;
+  --color-emerald-green: #FFBA00;
+  --color-emerald-green-hover: #FF9F00;
+  
+  --color-emerald-50: #FFFDF5;
+  --color-emerald-100: #FFF7D6;
+  --color-emerald-200: #FFEAA3;
+  --color-emerald-300: #FFDC70;
+  --color-emerald-400: #FFD04D;
+  --color-emerald-500: #FFBA00;
+  --color-emerald-600: #FF9F00;
+  --color-emerald-700: #E6A700;
+  --color-emerald-800: #CC9400;
+  --color-emerald-900: #996F00;
+  --color-emerald-950: #1A1300;
+
+  --color-indigo-50: #FFFDF5;
+  --color-indigo-100: #FFF7D6;
+  --color-indigo-200: #FFEAA3;
+  --color-indigo-300: #FFDC70;
+  --color-indigo-400: #FFD04D;
+  --color-indigo-500: #FFBA00;
+  --color-indigo-600: #FF9F00;
+  --color-indigo-700: #E6A700;
+  --color-indigo-800: #CC9400;
+  --color-indigo-900: #996F00;
+  --color-indigo-950: #1A1300;
+
+  --color-violet-50: #FFFDF5;
+  --color-violet-100: #FFF7D6;
+  --color-violet-200: #FFEAA3;
+  --color-violet-300: #FFDC70;
+  --color-violet-400: #FFD04D;
+  --color-violet-500: #FFBA00;
+  --color-violet-600: #FF9F00;
+  --color-violet-700: #E6A700;
+  --color-violet-800: #CC9400;
+  --color-violet-900: #996F00;
+  --color-violet-950: #1A1300;
+
+  --color-sky-50: #FFFDF5;
+  --color-sky-100: #FFF7D6;
+  --color-sky-200: #FFEAA3;
+  --color-sky-300: #FFDC70;
+  --color-sky-400: #FFD04D;
+  --color-sky-500: #FFBA00;
+  --color-sky-600: #FF9F00;
+  --color-sky-700: #E6A700;
+  --color-sky-800: #CC9400;
+  --color-sky-900: #996F00;
+  --color-sky-950: #1A1300;
+  
+  --color-sky-blue: #FFBA00;
+  --color-amber-gold: #FFBA00;
+  --color-rose-red: #EF4444;
+  --color-border-subtle: rgba(226, 232, 240, 0.6); /* border-slate-200/60 */
+  --color-slate-black: #030712;
+  --color-translucent-border: rgba(255, 255, 255, 0.05);
+
+  --font-sans: 'Outfit', 'Inter', system-ui, -apple-system, sans-serif;
+
+  --animate-scale-up: scale-up 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-fade-in: fade-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+
+  @keyframes scale-up {
+    from {
+      transform: scale(0.95);
+      opacity: 0;
+    }
+    to {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+}
+
+/* Custom design system and utility classes */
+@layer utilities {
+  .glass-panel {
+    background: #ffffff;
+    border: 1px solid #e4e4e7;
+    border-radius: 1.5rem;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.04);
+  }
+
+  .glass-panel-light {
+    background: #ffffff;
+    border: 1px solid #e4e4e7;
+    border-radius: 1.5rem;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.04);
+  }
+
+  .glass-input {
+    background: #ffffff;
+    border: 1px solid #d4d4d8;
+    color: #18181b;
+    border-radius: 0.75rem;
+    transition: all 0.2s ease-in-out;
+  }
+  
+  .glass-input:focus {
+    outline: none;
+    border-color: #FFBA00;
+    box-shadow: 0 0 0 2px rgba(255, 186, 0, 0.15);
+  }
+
+  .glass-input-light {
+    background: #ffffff;
+    border: 1px solid #d4d4d8;
+    color: #18181b;
+    border-radius: 0.75rem;
+    transition: all 0.2s ease-in-out;
+  }
+  
+  .glass-input-light:focus {
+    outline: none;
+    border-color: #FFBA00;
+    box-shadow: 0 0 0 2px rgba(255, 186, 0, 0.15);
+  }
+
+  .glass-card-hover {
+    transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  
+  .glass-card-hover:hover {
+    transform: translateY(-4px);
+    border-color: #FFBA00;
+    box-shadow: 0 20px 45px rgba(255, 186, 0, 0.18);
+  }
+
+  .smooth-gpu-scroll {
+    scroll-behavior: smooth;
+    -webkit-overflow-scrolling: touch;
+    will-change: transform, scroll-position;
+    transform: translate3d(0, 0, 0);
+    backface-visibility: hidden;
+  }
+
+  .smooth-120fps {
+    transform: translate3d(0, 0, 0);
+    will-change: transform, opacity;
+    backface-visibility: hidden;
+    perspective: 1000px;
+    transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+/* Global modifications */
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Premium Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(22, 163, 74, 0.2);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(22, 163, 74, 0.5);
+}
+
+/* Leaflet maps custom fixes */
+.leaflet-container {
+  font-family: inherit !important;
+  border-radius: 12px;
+  z-index: 1;
+  height: 100% !important;
+  width: 100% !important;
+}
+
+/* Fix Tailwind v4 preflight breaking Leaflet tiles:
+   Tailwind sets img { max-width: 100%; height: auto }
+   which prevents tile images from rendering correctly. */
+.leaflet-container img {
+  max-width: none !important;
+  max-height: none !important;
+}
+
+.leaflet-container .leaflet-control-zoom a,
+.leaflet-container .leaflet-control-attribution {
+  font-size: 12px;
+}
+
+.leaflet-popup-content-wrapper {
+  background: #0f172a !important;
+  color: #f8fafc !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 8px !important;
+}
+
+.leaflet-popup-tip {
+  background: #0f172a !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+
+/* Custom Yellow Popup Styles */
+.yellow-popup .leaflet-popup-content-wrapper {
+  background: #FFFDF5 !important;
+  color: #1A1300 !important;
+  border: 2px solid #FFBA00 !important;
+  border-radius: 12px !important;
+  box-shadow: 0 10px 25px rgba(255, 186, 0, 0.25) !important;
+}
+
+.yellow-popup .leaflet-popup-tip {
+  background: #FFFDF5 !important;
+  border-left: 2px solid #FFBA00 !important;
+  border-bottom: 2px solid #FFBA00 !important;
+}
+
+.dark-theme-map {
+  filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+}
+
+/* Glassmorphism Styles (Lite Theme Adjustments) */
+.glass {
+  background: #ffffff !important;
+  border: 1px solid #e4e4e7;
+  border-radius: 1.5rem;
+}
+
+.glass-card {
+  background: #ffffff;
+  border: 1px solid #e4e4e7;
+  border-radius: 1.5rem;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.04);
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.glass-card:hover {
+  border-color: #FFBA00;
+  box-shadow: 0 20px 45px rgba(255, 186, 0, 0.18);
+  transform: translateY(-2px);
+}
+
+.glass-input {
+  background: #ffffff;
+  border: 1px solid #d4d4d8;
+  color: #18181b;
+  border-radius: 0.75rem;
+  transition: all 0.2s;
+}
+
+.glass-input:focus {
+  border-color: #FFBA00;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(255, 186, 0, 0.15);
+}
+
+/* Pulsing Custom Marker */
+.pulse-marker {
+  position: relative;
+}
+
+.pulse-marker::after {
+  content: '';
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  top: 0;
+  left: 0;
+  background: inherit;
+  border-radius: inherit;
+  animation: marker-pulse 1.8s ease-out infinite;
+  z-index: -1;
+  opacity: 0.8;
+}
+
+@keyframes marker-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+/* Portfolio Geometric Grid Background Effects */
+.bg-grid-effect-light {
+  background-color: #ffffff; /* White background layout */
+  background-image: 
+    linear-gradient(to right, rgba(0, 0, 0, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.04) 1px, transparent 1px);
+  background-size: 80px 80px;
+  animation: grid-move 28s linear infinite;
+}
+
+.bg-grid-effect-dark {
+  background-color: #030712; /* Rich black background layout */
+  background-image: 
+    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 80px 80px;
+  animation: grid-move 28s linear infinite;
+}
+
+@keyframes grid-move {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 80px 80px;
+  }
+}
+
+/* Portfolio Motion & Text Entrance Animations */
+.animate-float {
+  animation: float 6s ease-in-out infinite;
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-12px); }
+}
+
+.animate-drop-bounce {
+  animation: dropBounce 1.2s cubic-bezier(0.28, 0.84, 0.42, 1) forwards;
+}
+
+@keyframes dropBounce {
+  0% { transform: translateY(-150px); opacity: 0; }
+  50% { transform: translateY(0); opacity: 1; }
+  65% { transform: translateY(-20px); opacity: 1; }
+  80% { transform: translateY(0); opacity: 1; }
+  90% { transform: translateY(-8px); opacity: 1; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+
+.animate-slide-up-fade {
+  animation: slideUpFade 1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes slideUpFade {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+/* Leaflet White & Yellow Popup Overrides */
+.leaflet-popup-content-wrapper {
+  background: #ffffff !important;
+  color: #020617 !important;
+  border-radius: 16px !important;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.15) !important;
+  border: 2px solid #e2e8f0 !important;
+}
+.leaflet-popup-content {
+  margin: 12px 14px !important;
+  line-height: 1.4 !important;
+  color: #020617 !important;
+}
+.leaflet-popup-tip {
+  background: #ffffff !important;
+}
